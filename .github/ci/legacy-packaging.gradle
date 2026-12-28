@@ -1,0 +1,26 @@
+// CI-only init script: package the native libraries the legacy way
+// (compressed inside the APK, extracted at install time, android:extractNativeLibs=true).
+// It is applied with --init-script so the project's own build files stay untouched.
+gradle.projectsEvaluated {
+    rootProject.allprojects { p ->
+        def android = p.extensions.findByName('android')
+        if (android == null) {
+            return
+        }
+        def done = false
+        try {
+            android.packaging.jniLibs.useLegacyPackaging = true
+            done = true
+        } catch (Throwable t) {
+            try {
+                android.packagingOptions.jniLibs.useLegacyPackaging = true
+                done = true
+            } catch (Throwable t2) {
+                println "legacy-packaging: could not set on ${p.path}: ${t2.message}"
+            }
+        }
+        if (done) {
+            println "legacy-packaging: enabled for ${p.path}"
+        }
+    }
+}
