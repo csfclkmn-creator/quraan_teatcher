@@ -143,52 +143,58 @@ jobs:
             -dname "CN=Quran Teacher, O=Quran Teacher, L=Cairo, C=EG"
           ls -l release.keystore
 
-      - name: Sign the release APK with v1 + v2 + v3
+      - name: Sign the release APK (v2 + v3)
         run: |
           set -euo pipefail
           KPASS="$(cat kspass.txt)"
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           echo "build-tools: $BT"
-          # build-tools 37 apksigner accepts --v1-signing-enabled and silently skips v1,
-          # so the v1 (JAR) signature is produced with jarsigner, which needs a manifest.
-          mkdir -p meta/META-INF
-          printf 'Manifest-Version: 1.0\r\nCreated-By: Android Gradle build\r\n\r\n' > meta/META-INF/MANIFEST.MF
-          cp quran-teacher-release-unsigned.apk v1signed.apk
-          ( cd meta && zip -q -X ../v1signed.apk META-INF/MANIFEST.MF )
-          jarsigner -keystore release.keystore -storetype PKCS12 \
-            -storepass "$KPASS" -keypass "$KPASS" \
-            -sigalg SHA256withRSA -digestalg SHA-256 \
-            v1signed.apk quranteacher
-          unzip -l v1signed.apk | grep -E 'META-INF/.*\.(SF|RSA)'
-          # then v2 + v3 on top; apksigner keeps the existing v1 signature files
+          # v1 (JAR) signing is no longer emitted by this apksigner: it accepts
+          # --v1-signing-enabled and produces no v1 signature, and it strips a v1
+          # signature written earlier by jarsigner. Android 7+ (this app's minSdk is 24)
+          # only needs v2/v3, and v1 alone is what Android 11+ refuses.
+          "$BT/zipalign" -P 16 -f 4 quran-teacher-release-unsigned.apk aligned.apk
           "$BT/apksigner" sign \
             --ks release.keystore --ks-pass "pass:$KPASS" --key-pass "pass:$KPASS" \
             --ks-key-alias quranteacher --min-sdk-version 21 \
             --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-            --out quran-teacher-release.apk v1signed.apk
+            --out quran-teacher-release.apk aligned.apk
           echo "=== apksigner verify (signed release APK) ===" | tee verify.txt
           "$BT/apksigner" verify --verbose --print-certs quran-teacher-release.apk | tee -a verify.txt
-          grep -q "Verified using v1 scheme (JAR signing): true" verify.txt
           grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" verify.txt
           grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" verify.txt
-          echo "all three signature schemes verified"
+          grep -q "Verified using v1 scheme (JAR signing): false" verify.txt
+          echo "v2 + v3 verified, v1 absent (expected with build-tools 37)"
           sha256sum quran-teacher-release.apk | tee sha256-signed.txt
           stat -c '%n %s bytes' quran-teacher-release.apk
 
-      - name: Diagnostic - what apksigner says about a v1-only signature
+      - name: Diagnostic - apksigner on a v1-only APK and on an unsigned APK
         run: |
           set -euo pipefail
           KPASS="$(cat kspass.txt)"
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
-          "$BT/apksigner" sign \
-            --ks release.keystore --ks-pass "pass:$KPASS" --key-pass "pass:$KPASS" \
-            --ks-key-alias quranteacher --min-sdk-version 21 \
-            --v1-signing-enabled true --v2-signing-enabled false --v3-signing-enabled false \
-            --out v1-only-sample.apk aligned.apk
+          mkdir -p meta/META-INF
+          printf 'Manifest-Version: 1.0\r\nCreated-By: Android Gradle build\r\n\r\n' > meta/META-INF/MANIFEST.MF
+          cp quran-teacher-release-unsigned.apk v1only.apk
+          ( cd meta && zip -q -X ../v1only.apk META-INF/MANIFEST.MF )
+          jarsigner -keystore release.keystore -storetype PKCS12 \
+            -storepass "$KPASS" -keypass "$KPASS" \
+            -sigalg SHA256withRSA -digestalg SHA-256 \
+            v1only.apk quranteacher
           {
-            echo "=== verify of a deliberately v1-only APK at min-sdk 30 (the failure mode) ==="
+            echo "=== A) v1-only APK, verified as an app targeting SDK 30+ ==="
           } | tee -a verify.txt
-          "$BT/apksigner" verify --verbose --min-sdk-version 30 v1-only-sample.apk 2>&1 | tee -a verify.txt || true
+          "$BT/apksigner" verify --verbose --min-sdk-version 30 v1only.apk 2>&1 | tee -a verify.txt || true
+          {
+            echo ""
+            echo "=== B) same APK, verified as min-sdk 24 ==="
+          } | tee -a verify.txt
+          "$BT/apksigner" verify --verbose --min-sdk-version 24 v1only.apk 2>&1 | tee -a verify.txt || true
+          {
+            echo ""
+            echo "=== C) unsigned APK ==="
+          } | tee -a verify.txt
+          "$BT/apksigner" verify --verbose quran-teacher-release-unsigned.apk 2>&1 | tee -a verify.txt || true
 
       - name: Upload unsigned APK artifact
         uses: actions/upload-artifact@v4
