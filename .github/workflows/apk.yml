@@ -134,8 +134,9 @@ jobs:
       - name: Create signing key
         run: |
           set -euo pipefail
-          KPASS="$(openssl rand -hex 16)"
-          echo "KPASS=$KPASS" >> "$GITHUB_ENV"
+          openssl rand -hex 16 > kspass.txt
+          chmod 600 kspass.txt
+          KPASS="$(cat kspass.txt)"
           keytool -genkeypair -v -keystore "$PWD/release.keystore" -storetype PKCS12 \
             -alias quranteacher -keyalg RSA -keysize 4096 -validity 10000 \
             -storepass "$KPASS" -keypass "$KPASS" \
@@ -145,9 +146,10 @@ jobs:
       - name: Sign the release APK with v1 + v2 + v3
         run: |
           set -euo pipefail
+          KPASS="$(cat kspass.txt)"
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           echo "build-tools: $BT"
-          "$BT/zipalign" -P 16 -f -p 4 quran-teacher-release-unsigned.apk aligned.apk
+          "$BT/zipalign" -P 16 -f 4 quran-teacher-release-unsigned.apk aligned.apk
           "$BT/apksigner" sign \
             --ks release.keystore --ks-pass "pass:$KPASS" --key-pass "pass:$KPASS" \
             --ks-key-alias quranteacher --min-sdk-version 24 \
@@ -165,6 +167,7 @@ jobs:
       - name: Diagnostic - what apksigner says about a v1-only signature
         run: |
           set -euo pipefail
+          KPASS="$(cat kspass.txt)"
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           "$BT/apksigner" sign \
             --ks release.keystore --ks-pass "pass:$KPASS" --key-pass "pass:$KPASS" \
