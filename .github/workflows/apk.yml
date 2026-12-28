@@ -149,19 +149,23 @@ jobs:
           KPASS="$(cat kspass.txt)"
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           echo "build-tools: $BT"
-          # apksigner writes the v1 (JAR) signature only when the APK already carries a
-          # META-INF/MANIFEST.MF, which a Gradle-built APK does not have. Add one.
+          # build-tools 37 apksigner accepts --v1-signing-enabled and silently skips v1,
+          # so the v1 (JAR) signature is produced with jarsigner, which needs a manifest.
           mkdir -p meta/META-INF
           printf 'Manifest-Version: 1.0\r\nCreated-By: Android Gradle build\r\n\r\n' > meta/META-INF/MANIFEST.MF
-          cp quran-teacher-release-unsigned.apk withmanifest.apk
-          ( cd meta && zip -q -X ../withmanifest.apk META-INF/MANIFEST.MF )
-          unzip -l withmanifest.apk | grep MANIFEST.MF
-          "$BT/zipalign" -P 16 -f 4 withmanifest.apk aligned.apk
+          cp quran-teacher-release-unsigned.apk v1signed.apk
+          ( cd meta && zip -q -X ../v1signed.apk META-INF/MANIFEST.MF )
+          jarsigner -keystore release.keystore -storetype PKCS12 \
+            -storepass "$KPASS" -keypass "$KPASS" \
+            -sigalg SHA256withRSA -digestalg SHA-256 \
+            v1signed.apk quranteacher
+          unzip -l v1signed.apk | grep -E 'META-INF/.*\.(SF|RSA)'
+          # then v2 + v3 on top; apksigner keeps the existing v1 signature files
           "$BT/apksigner" sign \
             --ks release.keystore --ks-pass "pass:$KPASS" --key-pass "pass:$KPASS" \
             --ks-key-alias quranteacher --min-sdk-version 21 \
             --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-            --out quran-teacher-release.apk aligned.apk
+            --out quran-teacher-release.apk v1signed.apk
           echo "=== apksigner verify (signed release APK) ===" | tee verify.txt
           "$BT/apksigner" verify --verbose --print-certs quran-teacher-release.apk | tee -a verify.txt
           grep -q "Verified using v1 scheme (JAR signing): true" verify.txt
