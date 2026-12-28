@@ -149,9 +149,14 @@ jobs:
           KPASS="$(cat kspass.txt)"
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           echo "build-tools: $BT"
-          "$BT/zipalign" -P 16 -f 4 quran-teacher-release-unsigned.apk aligned.apk
-          # min-sdk 21 makes apksigner write the v1 (JAR) signature as well; at 24 it
-          # treats v1 as unnecessary and silently skips it.
+          # apksigner writes the v1 (JAR) signature only when the APK already carries a
+          # META-INF/MANIFEST.MF, which a Gradle-built APK does not have. Add one.
+          mkdir -p meta/META-INF
+          printf 'Manifest-Version: 1.0\r\nCreated-By: Android Gradle build\r\n\r\n' > meta/META-INF/MANIFEST.MF
+          cp quran-teacher-release-unsigned.apk withmanifest.apk
+          ( cd meta && zip -q -X ../withmanifest.apk META-INF/MANIFEST.MF )
+          unzip -l withmanifest.apk | grep MANIFEST.MF
+          "$BT/zipalign" -P 16 -f 4 withmanifest.apk aligned.apk
           "$BT/apksigner" sign \
             --ks release.keystore --ks-pass "pass:$KPASS" --key-pass "pass:$KPASS" \
             --ks-key-alias quranteacher --min-sdk-version 21 \
