@@ -99,7 +99,11 @@ jobs:
         run: |
           # No signing properties are passed, so AGP produces app-release-unsigned.apk.
           # The init script only switches JNI packaging to the legacy (compressed) form.
+          # app/gradle.properties ships STORE_FILE=./path/to/key, so the release variant always
+          # tries to sign with a keystore that does not exist. An empty STORE_FILE removes the
+          # release signing config, which is what makes AGP emit app-release-unsigned.apk.
           ./gradlew :app:assembleRelease --stacktrace -x lintVitalRelease \
+            -PSTORE_FILE= \
             --init-script "$PWD/.github/ci/legacy-packaging.gradle"
 
       - name: Collect the unsigned APK untouched
