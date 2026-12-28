@@ -70,7 +70,7 @@ jobs:
             quran-teacher-debug.apk
 
   build-release-apk:
-    name: Assemble Release APK (universal, CI-signed)
+    name: Assemble unsigned release APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -85,17 +85,6 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Create signing key
-        run: |
-          set -euo pipefail
-          KPASS="$(openssl rand -hex 16)"
-          echo "KPASS=$KPASS" >> "$GITHUB_ENV"
-          keytool -genkeypair -v -keystore "$PWD/release.keystore" -storetype PKCS12 \
-            -alias quranteacher -keyalg RSA -keysize 4096 -validity 10000 \
-            -storepass "$KPASS" -keypass "$KPASS" \
-            -dname "CN=Quran Teacher, O=Quran Teacher, L=Cairo, C=EG"
-          ls -l release.keystore
-
       - name: Prepare AAR metadata check directories
         run: |
           # AGP skips checkReleaseAarMetadata for library modules that need no check, but
@@ -106,49 +95,55 @@ jobs:
             echo "prepared $d"
           done < <(find pages feature common -maxdepth 4 -name 'build.gradle.kts' -printf '%h\n')
 
-      - name: Build Release APK
+      - name: Build unsigned release APK
         run: |
+          # No signing properties are passed, so AGP produces app-release-unsigned.apk.
+          # The init script only switches JNI packaging to the legacy (compressed) form.
           ./gradlew :app:assembleRelease --stacktrace -x lintVitalRelease \
-            -PSTORE_FILE="$PWD/release.keystore" \
-            -PSTORE_PASSWORD="$KPASS" \
-            -PKEY_ALIAS=quranteacher \
-            -PKEY_PASSWORD="$KPASS"
+            --init-script "$PWD/.github/ci/legacy-packaging.gradle"
 
-      - name: Collect and verify the release APK
+      - name: Collect the unsigned APK untouched
         run: |
           set -euo pipefail
-          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
-          echo "build-tools: $BT"
           ls -l app/build/outputs/apk/release/
-          APK="$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -n 1)"
-          echo "release apk: $APK"
-          cp "$APK" quran-teacher-release.apk
-          ls -l quran-teacher-release.apk
-          echo "=== apksigner verify ==="
-          "$BT/apksigner" verify --verbose --print-certs quran-teacher-release.apk
-          echo "=== zipalign check ==="
-          "$BT/zipalign" -c -v 4 quran-teacher-release.apk | tail -n 3
+          APK="$(ls app/build/outputs/apk/release/*unsigned*.apk | head -n 1)"
+          echo "unsigned apk: $APK"
+          cp "$APK" quran-teacher-release-unsigned.apk
+          sha256sum quran-teacher-release-unsigned.apk | tee sha256.txt
+          stat -c '%n %s bytes' quran-teacher-release-unsigned.apk
+          echo "=== zip integrity ==="
+          unzip -t quran-teacher-release-unsigned.apk > /dev/null && echo "zip ok"
+          echo "=== entries: $(unzip -l quran-teacher-release-unsigned.apk | tail -1) ==="
+          echo "=== v1 signature files (must be none) ==="
+          unzip -l quran-teacher-release-unsigned.apk | grep -E 'META-INF/.*\.(SF|RSA|DSA|EC)' || echo none
+          echo "=== apksigner verify (expected to fail: unsigned) ==="
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          "$BT/apksigner" verify --verbose quran-teacher-release-unsigned.apk || echo "not signed (expected)"
           echo "=== native libraries ==="
-          unzip -l quran-teacher-release.apk | awk '{print $4}' | grep '\.so$' | sort -u
-          echo "=== dex + resources ==="
-          unzip -l quran-teacher-release.apk | grep -cE '\.dex$'
-          unzip -l quran-teacher-release.apk | grep -c 'resources.arsc'
+          unzip -v quran-teacher-release-unsigned.apk | awk '/\.so$/ {print $1, $2, $8}'
+          echo "=== dex count / resources.arsc ==="
+          unzip -l quran-teacher-release-unsigned.apk | grep -cE '\.dex$'
+          unzip -l quran-teacher-release-unsigned.apk | grep 'resources.arsc'
+          echo "=== manifest (application element) ==="
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml quran-teacher-release-unsigned.apk | grep -iE 'E: application|extractNativeLibs|debuggable|minSdkVersion|targetSdkVersion|package=' | head -n 20 || true
 
-      - name: Upload release APK artifact
+      - name: Upload unsigned APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: quran-teacher-release-apk
-          path: quran-teacher-release.apk
+          name: quran-teacher-release-unsigned-apk
+          path: |
+            quran-teacher-release-unsigned.apk
+            sha256.txt
           if-no-files-found: error
           retention-days: 90
 
-      - name: Publish release APK
+      - name: Publish unsigned release APK
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "release-${{ github.run_number }}" \
-            --title "Quran Teacher release APK (build ${{ github.run_number }})" \
-            --notes "Universal release build (all ABIs, all assets) of the Quran Teacher Android app, built from commit ${{ github.sha }}. Not debuggable. Signed in CI with a keystore generated for this build; the certificate is self-signed, so Android will ask you to allow installing from unknown sources." \
+          gh release create "unsigned-${{ github.run_number }}" \
+            --title "Quran Teacher unsigned release APK (build ${{ github.run_number }})" \
+            --notes "Universal unsigned release build of the Quran Teacher Android app (all ABIs, all assets), built from commit ${{ github.sha }}. Not signed, not modified after Gradle produced it: sign it with your own key (apksigner) before installing." \
             --latest=false \
-            quran-teacher-release.apk
+            quran-teacher-release-unsigned.apk
