@@ -131,6 +131,49 @@ jobs:
           echo "=== manifest (application element) ==="
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml quran-teacher-release-unsigned.apk | grep -iE 'E: application|extractNativeLibs|debuggable|minSdkVersion|targetSdkVersion|package=' | head -n 20 || true
 
+      - name: Create signing key
+        run: |
+          set -euo pipefail
+          KPASS="$(openssl rand -hex 16)"
+          echo "KPASS=$KPASS" >> "$GITHUB_ENV"
+          keytool -genkeypair -v -keystore "$PWD/release.keystore" -storetype PKCS12 \
+            -alias quranteacher -keyalg RSA -keysize 4096 -validity 10000 \
+            -storepass "$KPASS" -keypass "$KPASS" \
+            -dname "CN=Quran Teacher, O=Quran Teacher, L=Cairo, C=EG"
+          ls -l release.keystore
+
+      - name: Sign the release APK with v1 + v2 + v3
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          echo "build-tools: $BT"
+          "$BT/zipalign" -P 16 -f -p 4 quran-teacher-release-unsigned.apk aligned.apk
+          "$BT/apksigner" sign \
+            --ks release.keystore --ks-pass "pass:$KPASS" --key-pass "pass:$KPASS" \
+            --ks-key-alias quranteacher --min-sdk-version 24 \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            --out quran-teacher-release.apk aligned.apk
+          echo "=== apksigner verify (signed release APK) ===" | tee verify.txt
+          "$BT/apksigner" verify --verbose --print-certs quran-teacher-release.apk | tee -a verify.txt
+          grep -q "Verified using v1 scheme (JAR signing): true" verify.txt
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" verify.txt
+          grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" verify.txt
+          echo "all three signature schemes verified"
+          sha256sum quran-teacher-release.apk | tee sha256-signed.txt
+          stat -c '%n %s bytes' quran-teacher-release.apk
+
+      - name: Diagnostic - what apksigner says about a v1-only signature
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          "$BT/apksigner" sign \
+            --ks release.keystore --ks-pass "pass:$KPASS" --key-pass "pass:$KPASS" \
+            --ks-key-alias quranteacher --min-sdk-version 24 \
+            --v1-signing-enabled true --v2-signing-enabled false --v3-signing-enabled false \
+            --out v1-only-sample.apk aligned.apk
+          { echo "=== verify of a deliberately v1-only APK at min-sdk 30 (diagnostic) ==="; } | tee -a verify.txt
+          "$BT/apksigner" verify --verbose --min-sdk-version 30 v1-only-sample.apk 2>&1 | tee -a verify.txt || true
+
       - name: Upload unsigned APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -138,6 +181,17 @@ jobs:
           path: |
             quran-teacher-release-unsigned.apk
             sha256.txt
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload signed release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quran-teacher-release-signed-apk
+          path: |
+            quran-teacher-release.apk
+            verify.txt
+            sha256-signed.txt
           if-no-files-found: error
           retention-days: 90
 
@@ -151,3 +205,14 @@ jobs:
             --notes "Universal unsigned release build of the Quran Teacher Android app (all ABIs, all assets), built from commit ${{ github.sha }}. Not signed, not modified after Gradle produced it: sign it with your own key (apksigner) before installing." \
             --latest=false \
             quran-teacher-release-unsigned.apk
+
+      - name: Publish signed release APK
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "signed-${{ github.run_number }}" \
+            --title "Quran Teacher signed release APK (build ${{ github.run_number }})" \
+            --notes "Universal release build of the Quran Teacher Android app (all ABIs, all assets, legacy JNI packaging), signed in CI with v1 + v2 + v3 signature schemes using a keystore generated for this build. Installable directly on Android 7.0+ without signing it yourself." \
+            --latest=false \
+            quran-teacher-release.apk
