@@ -27,7 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
-          PLATFORM="$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)"
+          # prefer the stable platform that matches the app's compileSdk, not a beta
+          PLATFORM="$ANDROID_HOME/platforms/android-36"
+          [ -d "$PLATFORM" ] || PLATFORM="$(ls -d "$ANDROID_HOME"/platforms/android-* | grep -v -- '-' | sort -V | tail -n 1)"
           echo "build-tools: $BT"
           echo "platform: $PLATFORM"
 
@@ -127,6 +129,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "probe-${{ github.run_number }}" \
+            --repo "${{ github.repository }}" \
             --title "Install probe APK (build ${{ github.run_number }})" \
             --notes "Tiny signed APK (package com.example.installprobe, one empty activity) used only to check whether a phone will install a CI-signed release build. Install it, open it, then uninstall it." \
             --latest=false \
