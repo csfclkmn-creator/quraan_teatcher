@@ -1,0 +1,133 @@
+name: Install probe APK
+
+# A tiny standalone APK used only to test whether a phone will install a
+# CI-signed release build at all. It shares nothing with the main app build:
+# no Gradle, no project modules, just the Android SDK tools.
+on:
+  push:
+    paths:
+      - .github/workflows/install-probe.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    name: Build install probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build and sign the probe APK
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          PLATFORM="$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)"
+          echo "build-tools: $BT"
+          echo "platform: $PLATFORM"
+
+          mkdir -p probe/src/com/example/installprobe probe/classes probe/dex meta/META-INF
+
+          cat > probe/src/com/example/installprobe/MainActivity.java <<'JAVA'
+          package com.example.installprobe;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.widget.TextView;
+
+          public class MainActivity extends Activity {
+            @Override
+            protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              TextView view = new TextView(this);
+              view.setText("Install probe OK\nThis app exists only to test APK installation.");
+              view.setTextSize(20f);
+              view.setGravity(Gravity.CENTER);
+              setContentView(view);
+            }
+          }
+          JAVA
+
+          cat > probe/AndroidManifest.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.example.installprobe">
+            <application
+                android:label="Install probe"
+                android:icon="@android:drawable/sym_def_app_icon">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          XML
+
+          javac -source 8 -target 8 -bootclasspath "$PLATFORM/android.jar" \
+            -d probe/classes probe/src/com/example/installprobe/MainActivity.java
+          "$BT/d8" --lib "$PLATFORM/android.jar" --min-api 24 \
+            --output probe/dex $(find probe/classes -name '*.class')
+          ls -l probe/dex
+
+          "$BT/aapt2" link -o probe/base.apk \
+            --manifest probe/AndroidManifest.xml \
+            -I "$PLATFORM/android.jar" \
+            --min-sdk-version 24 --target-sdk-version 36 \
+            --version-code 1 --version-name 1.0
+          ( cd probe/dex && zip -q -X ../base.apk classes.dex )
+
+          # apksigner writes the v1 (JAR) signature only when the APK carries a manifest
+          printf 'Manifest-Version: 1.0\r\nCreated-By: Install probe\r\n\r\n' > meta/META-INF/MANIFEST.MF
+          ( cd meta && zip -q -X ../probe/base.apk META-INF/MANIFEST.MF )
+
+          "$BT/zipalign" -P 16 -f 4 probe/base.apk probe/aligned.apk
+
+          openssl rand -hex 16 > kspass.txt
+          chmod 600 kspass.txt
+          KPASS="$(cat kspass.txt)"
+          keytool -genkeypair -v -keystore "$PWD/probe.keystore" -storetype PKCS12 \
+            -alias installprobe -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$KPASS" -keypass "$KPASS" \
+            -dname "CN=Install Probe, O=Quran Teacher CI, C=EG"
+
+          "$BT/apksigner" sign \
+            --ks probe.keystore --ks-pass "pass:$KPASS" --key-pass "pass:$KPASS" \
+            --ks-key-alias installprobe --min-sdk-version 21 \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            --out install-probe.apk probe/aligned.apk
+
+          echo "=== apksigner verify ==="
+          "$BT/apksigner" verify --verbose --print-certs install-probe.apk | tee verify.txt
+          stat -c '%n %s bytes' install-probe.apk
+          sha256sum install-probe.apk | tee sha256.txt
+          echo "=== manifest of the probe ==="
+          "$BT/aapt2" dump badging install-probe.apk | head -n 5
+
+      - name: Upload probe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-probe-apk
+          path: |
+            install-probe.apk
+            verify.txt
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish probe release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "probe-${{ github.run_number }}" \
+            --title "Install probe APK (build ${{ github.run_number }})" \
+            --notes "Tiny signed APK (package com.example.installprobe, one empty activity) used only to check whether a phone will install a CI-signed release build. Install it, open it, then uninstall it." \
+            --latest=false \
+            install-probe.apk
